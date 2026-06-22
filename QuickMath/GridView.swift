@@ -1,161 +1,209 @@
 import SwiftUI
+import SwiftData
 
-/// The player: a one-to-one matching grid (people × an ordered attribute). Read the clues, tap
-/// cells to mark ✓ / ✗, and solve. Placing a ✓ auto-crosses the rest of its row and column.
+/// GridView — the full month-calendar view showing all daily ratings for a given month.
 struct GridView: View {
-    let puzzle: Puzzle
-    var isExpert: Bool = false
-
     @EnvironmentObject var appModel: AppModel
-    @EnvironmentObject var store: Store
-    @Environment(\.dismiss) private var dismiss
 
-    @StateObject private var grid: GridState
-    @State private var elapsed = 0
-    @State private var solved = false
-    @State private var wrongShake = false
-    @State private var showResult = false
+    let year: Int
+    let month: Int
 
-    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-
-    init(puzzle: Puzzle, isExpert: Bool = false) {
-        self.puzzle = puzzle
-        self.isExpert = isExpert
-        _grid = StateObject(wrappedValue: GridState(puzzle))
-    }
-
-    private var cell: CGFloat { puzzle.size >= 6 ? 38 : 44 }
-    private let nameW: CGFloat = 74
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 7)
+    private let dayLabels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                QMBackground()
-                ScrollView {
-                    VStack(spacing: 20) {
-                        timerBar
-                        gridBlock
-                            .modifier(Shake(animatableData: wrongShake ? 1 : 0))
-                        cluesCard
-                        if store.isPro {
-                            Button { Haptics.tap(); grid.revealHint(); evaluate() } label: {
-                                Label("Reveal a hint", systemImage: "lightbulb.fill")
-                                    .frame(maxWidth: .infinity).padding(.vertical, 2)
-                            }
-                            .softButton().disabled(solved)
+        ZStack {
+            QMBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Summary metrics
+                    metricsRow
+
+                    // Day-of-week header
+                    HStack(spacing: 0) {
+                        ForEach(dayLabels, id: \.self) { d in
+                            Text(d)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
                         }
                     }
-                    .padding()
-                    .padding(.bottom, 30)
+
+                    // Grid
+                    LazyVGrid(columns: columns, spacing: 8) {
+                        ForEach(gridCells, id: \.offset) { cell in
+                            if let day = cell.day {
+                                LargeDayCell(day: day, rating: cell.rating, isToday: cell.isToday)
+                            } else {
+                                Color.clear.frame(height: 52)
+                            }
+                        }
+                    }
+
+                    // Legend
+                    legend
                 }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 40)
             }
-            .navigationTitle(isExpert ? "Expert Grid" : "Today's Grid")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close") { dismiss() }.tint(Color.qmAccent)
-                }
-            }
-            .onReceive(timer) { _ in if !solved { elapsed += 1 } }
-            .sheet(isPresented: $showResult) {
-                ResultView(puzzle: puzzle, seconds: elapsed, streak: appModel.currentStreak, isExpert: isExpert) {
-                    showResult = false; dismiss()
-                }
-                .presentationDetents([.medium])
-            }
+        }
+        .navigationTitle(monthTitle)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: - Metrics row
+
+    private var metricsRow: some View {
+        let monthRatings = appModel.ratingsForMonth(year: year, month: month)
+        let avg: String = {
+            guard !monthRatings.isEmpty else { return "—" }
+            let s = Double(monthRatings.reduce(0) { $0 + $1.stars }) / Double(monthRatings.count)
+            return String(format: "%.1f", s)
+        }()
+        let filled = "\(monthRatings.count)/\(daysInMonth)"
+        let best: String = {
+            guard let b = monthRatings.max(by: { $0.stars < $1.stars }) else { return "—" }
+            return "\(b.stars)★"
+        }()
+        return HStack(spacing: 12) {
+            MetricTile(value: avg, label: "Avg stars")
+            MetricTile(value: filled, label: "Days rated")
+            MetricTile(value: best, label: "Best day")
         }
     }
 
-    private var timerBar: some View {
-        HStack {
-            Label(timeString(elapsed), systemImage: "clock").font(.subheadline.monospacedDigit())
+    // MARK: - Legend
+
+    private var legend: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Stars")
+                .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
-            Spacer()
-            Text("\(grid.placedCount)/\(puzzle.size) placed").font(.subheadline).foregroundStyle(.secondary)
-        }
-    }
-
-    private var gridBlock: some View {
-        VStack(spacing: 0) {
-            // Column headers
-            HStack(spacing: 0) {
-                Text(puzzle.colCategory).font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.secondary).frame(width: nameW, height: 46, alignment: .trailing)
-                    .padding(.trailing, 4)
-                ForEach(0..<puzzle.size, id: \.self) { c in
-                    Text(puzzle.cols[c]).font(.system(size: 10, weight: .semibold))
-                        .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.6)
-                        .frame(width: cell, height: 46)
-                }
-            }
-            ForEach(0..<puzzle.size, id: \.self) { r in
-                HStack(spacing: 0) {
-                    Text(puzzle.rows[r]).font(.system(size: 12, weight: .medium))
-                        .lineLimit(1).minimumScaleFactor(0.6)
-                        .frame(width: nameW, height: cell, alignment: .trailing).padding(.trailing, 4)
-                    ForEach(0..<puzzle.size, id: \.self) { c in
-                        cellView(r, c)
+            HStack(spacing: 6) {
+                ForEach(1...5, id: \.self) { s in
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(starColor(s))
+                            .frame(width: 10, height: 10)
+                        Text("\(s)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
         }
-        .qmCard(cornerRadius: 16)
-    }
-
-    private func cellView(_ r: Int, _ c: Int) -> some View {
-        Button {
-            guard !solved else { return }
-            Haptics.soft(); grid.cycle(r, c); evaluate()
-        } label: {
-            ZStack {
-                Rectangle().fill(Color.qmCard2)
-                switch grid.marks[r][c] {
-                case .yes: Image(systemName: "checkmark").font(.system(size: cell * 0.42, weight: .bold)).foregroundStyle(Color.qmAccent)
-                case .no:  Image(systemName: "xmark").font(.system(size: cell * 0.34, weight: .semibold)).foregroundStyle(Color.secondary)
-                case .blank: Color.clear
-                }
-            }
-            .frame(width: cell, height: cell)
-            .overlay(Rectangle().stroke(Color.qmHair, lineWidth: 0.5))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var cluesCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("CLUES").font(.caption.weight(.semibold)).foregroundStyle(.secondary).tracking(1.5)
-            ForEach(Array(puzzle.clues.enumerated()), id: \.offset) { i, clue in
-                HStack(alignment: .top, spacing: 8) {
-                    Text("\(i + 1).").font(.subheadline.weight(.semibold)).foregroundStyle(Color.qmAccent)
-                    Text(clue).font(.subheadline).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .qmCard()
     }
 
-    private func evaluate() {
-        guard !solved else { return }
-        if grid.isSolved {
-            solved = true
-            Haptics.success()
-            appModel.record(puzzle: puzzle, solved: true, seconds: Double(elapsed), isExpert: isExpert)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { showResult = true }
-        } else if grid.isComplete {
-            Haptics.warning()
-            withAnimation(.default) { wrongShake.toggle() }
+    // MARK: - Grid data
+
+    private struct CellData {
+        let offset: Int
+        let day: Int?
+        let rating: DayRating?
+        let isToday: Bool
+    }
+
+    private var gridCells: [CellData] {
+        let cal = Calendar.current
+        var comps = DateComponents()
+        comps.year = year; comps.month = month; comps.day = 1
+        guard let firstDay = cal.date(from: comps) else { return [] }
+        let weekday = cal.component(.weekday, from: firstDay)
+        let todayComps = cal.dateComponents([.year, .month, .day], from: Date())
+        let isCurrentMonth = todayComps.year == year && todayComps.month == month
+        let todayDay = todayComps.day ?? -1
+
+        let ratingMap: [Int: DayRating] = {
+            var m: [Int: DayRating] = [:]
+            for r in appModel.ratings {
+                let c = cal.dateComponents([.year, .month, .day], from: r.date)
+                if c.year == year, c.month == month, let d = c.day { m[d] = r }
+            }
+            return m
+        }()
+
+        var cells: [CellData] = []
+        let offset = weekday - 1
+        for i in 0..<offset { cells.append(CellData(offset: i, day: nil, rating: nil, isToday: false)) }
+        for d in 1...daysInMonth {
+            cells.append(CellData(
+                offset: offset + d - 1,
+                day: d,
+                rating: ratingMap[d],
+                isToday: isCurrentMonth && d == todayDay
+            ))
+        }
+        return cells
+    }
+
+    private var daysInMonth: Int {
+        var comps = DateComponents(); comps.year = year; comps.month = month; comps.day = 1
+        guard let first = Calendar.current.date(from: comps) else { return 30 }
+        return Calendar.current.range(of: .day, in: .month, for: first)?.count ?? 30
+    }
+
+    private var monthTitle: String {
+        var comps = DateComponents(); comps.year = year; comps.month = month; comps.day = 1
+        guard let d = Calendar.current.date(from: comps) else { return "" }
+        let df = DateFormatter(); df.dateFormat = "MMMM yyyy"
+        return df.string(from: d)
+    }
+
+    private func starColor(_ stars: Int) -> Color {
+        switch stars {
+        case 1: return Color(hex: "#FF3B30").opacity(0.7)
+        case 2: return Color(hex: "#FF9500").opacity(0.7)
+        case 3: return Color(hex: "#FFCC00").opacity(0.8)
+        case 4: return Color(hex: "#34C759").opacity(0.7)
+        case 5: return Color.qmAccent
+        default: return .secondary
+        }
+    }
+}
+
+// MARK: - Large day cell (for GridView)
+
+struct LargeDayCell: View {
+    let day: Int
+    let rating: DayRating?
+    let isToday: Bool
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(cellBackground)
+                .frame(height: 52)
+            VStack(spacing: 3) {
+                Text("\(day)")
+                    .font(.caption.weight(isToday ? .bold : .regular))
+                    .foregroundStyle(isToday ? Color.qmAccent : .primary)
+                if let r = rating {
+                    Text("\(r.stars)★")
+                        .font(.caption2)
+                        .foregroundStyle(Color.qmAccent)
+                } else {
+                    Circle()
+                        .fill(Color.secondary.opacity(0.15))
+                        .frame(width: 6, height: 6)
+                }
+            }
         }
     }
 
-    private func timeString(_ s: Int) -> String { String(format: "%d:%02d", s / 60, s % 60) }
-}
-
-/// A small horizontal shake for a completed-but-wrong grid.
-struct Shake: GeometryEffect {
-    var animatableData: CGFloat
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(translationX: 8 * sin(animatableData * .pi * 4), y: 0))
+    private var cellBackground: Color {
+        guard let r = rating else {
+            return isToday ? Color.qmAccent.opacity(0.08) : Color.qmCard2
+        }
+        switch r.stars {
+        case 1: return Color(hex: "#FF3B30").opacity(0.12)
+        case 2: return Color(hex: "#FF9500").opacity(0.12)
+        case 3: return Color(hex: "#FFCC00").opacity(0.15)
+        case 4: return Color(hex: "#34C759").opacity(0.12)
+        case 5: return Color.qmAccent.opacity(0.15)
+        default: return Color.qmCard2
+        }
     }
 }
+
